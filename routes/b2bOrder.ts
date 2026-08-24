@@ -13,14 +13,93 @@ import { challenges } from '../data/datacache'
 import * as security from '../lib/insecurity'
 import * as utils from '../lib/utils'
 
+function decodeEscapes (str: string): string {
+  return str
+    .replace(/\\u\{([0-9a-fA-F]+)\}/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/\\([0-7]{1,3})/g, (_, octal) => String.fromCharCode(parseInt(octal, 8)))
+    .replace(/\\(.)/g, '$1')
+}
+
+function validateOrderLinesData (orderLinesData: string): void {
+  let isJson = false
+  try {
+    JSON.parse(orderLinesData)
+    isJson = true
+  } catch (e) {}
+
+  if (isJson) {
+    return
+  }
+
+  const decoded = decodeEscapes(orderLinesData)
+
+  const forbiddenWords = [
+    'this',
+    'constructor',
+    'prototype',
+    '__proto__',
+    'process',
+    'require',
+    'child_process',
+    'exec',
+    'spawn',
+    'fork',
+    'global',
+    'globalThis',
+    'Function',
+    'Buffer',
+    'Reflect',
+    'Proxy',
+    'Object',
+    'module',
+    'exports',
+    'window',
+    'document',
+    'getPrototypeOf',
+    'setPrototypeOf',
+    'getOwnProperty',
+    'defineProperties',
+    'defineProperty',
+    '__defineGetter__',
+    '__defineSetter__',
+    '__lookupGetter__',
+    '__lookupSetter__',
+    'eval',
+    'arguments',
+    'caller',
+    'callee'
+  ]
+
+  for (const word of forbiddenWords) {
+    if (decoded.includes(word)) {
+      throw new Error('Possible sandbox escape/code injection detected')
+    }
+  }
+
+  if (decoded.includes('[') || decoded.includes(']')) {
+    throw new Error('Possible sandbox escape/code injection detected')
+  }
+}
+
 export function b2bOrder () {
   return ({ body }: Request, res: Response, next: NextFunction) => {
     if (utils.isChallengeEnabled(challenges.rceChallenge) || utils.isChallengeEnabled(challenges.rceOccupyChallenge)) {
       const orderLinesData = body.orderLinesData || ''
       try {
-        const sandbox = { safeEval, orderLinesData }
-        vm.createContext(sandbox)
-        vm.runInContext('safeEval(orderLinesData)', sandbox, { timeout: 2000 })
+        validateOrderLinesData(String(orderLinesData))
+        let isJson = false
+        try {
+          JSON.parse(String(orderLinesData))
+          isJson = true
+        } catch (e) {}
+
+        if (!isJson) {
+          const sandbox = { safeEval, orderLinesData }
+          vm.createContext(sandbox)
+          vm.runInContext('safeEval(orderLinesData)', sandbox, { timeout: 2000 })
+        }
         res.json({ cid: body.cid, orderNo: uniqueOrderNumber(), paymentDue: dateTwoWeeksFromNow() })
       } catch (err) {
         if (utils.getErrorMessage(err).match(/Script execution timed out.*/) != null) {
